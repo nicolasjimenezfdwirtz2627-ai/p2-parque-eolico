@@ -54,6 +54,7 @@ services:
     working_dir: /app
     volumes:
       - ./src:/app
+      - ./requirements.txt:/app/requirements.txt:ro
     networks: [parque-eolico]
     command: bash -c "pip install --no-cache-dir -r requirements.txt && tail -f /dev/null"
     depends_on:
