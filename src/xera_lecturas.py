@@ -3,27 +3,49 @@ import csv
 import random
 from datetime import datetime, timedelta
 
-def aeroxenerador(id: str, hora: datetime):
+def aeroxenerador(id: str, hora: datetime, ult_vento: float, rng):
 
-    vento = random.randint(0, 30)
+    vento = ult_vento + (rng.randint(-50, 50) / 10)
+    vento = round(vento, 2)
+    if(vento < 0.0):
+        vento = 0.0
+    elif(vento > 30.0):
+        vento = 30.0
 
-    dire = hora.minute + random.randint(-20, 20)
+    ult_vento = vento
+
+    dire = hora.minute + rng.randint(-20, 20)
     if(dire < 0):
-        dire = 360 - dire
+        dire = 360 - -dire
 
-    potencia = 0
-    if vento < 3 | vento > 25:
-        potencia = 0
-    elif vento < 12:
-        potencia = 333 * vento
+    potencia = 0.0
+    if vento < 3.0 or vento > 25.0:
+        potencia = 0.0
+    elif vento < 12.0:
+        potencia = 250.0 * vento
     else:
-        potencia = 3000 + random.randint(-40, 0)
+        potencia = 3000 + (rng.randint(-400, 00) / 10)
+
+    potencia = round(potencia, 2)
 
     rotor = potencia / 187.5
     if rotor > 15.7:
-        rotor = 16
+        rotor = 16.0
+    rotor = round(rotor, 2)
 
     temp = potencia / 43
+    if temp == 0:
+        temp = rng.randint(100, 150) / 10
+    temp = round(temp, 2)
+
+    if(rng.randint(0, 100) < 98):
+        if(rotor == 0):
+            estado = "parado"
+        else:
+            estado = "ok"
+    else:
+        estado = "alarma"
+        temp = rng.randint(80, 90)
     
     return {
         "aeroxenerador_id" : id,
@@ -33,34 +55,42 @@ def aeroxenerador(id: str, hora: datetime):
         "potencia_kw": potencia,
         "rotor_rmp" : rotor,
         "temp_xerador_c" : temp,
-        "estado" : "ok"
+        "estado" : estado
     }
 
-for i in range(0, 20):
-    print(aeroxenerador("1", datetime.now()))
+def xerar_batch(dia_inicial: datetime, num_dias, rng):
 
-#TODO
-# lecturas dos 12 aeroxeradores durante os días que se indiquen (polo
-# menos 7), que cumpren o contrato do apartado 2. Cunha semente, para que se poidan repetir.
+    lecturas = []
+    ult_vento = round((rng.randint(0, 300) / 10), 2)
+    dia_actual = datetime.strptime(f"{dia_inicial.day}-{dia_inicial.month}-{dia_inicial.year} 00:00:00", "%d-%m-%Y %H:%M:%S")
 
-#Campo Tipo Valores
-#aeroxerador_id texto MB-01 a MB-12
-#data_hora data e hora cada 10 minutos en punto (00:00, 00:10, 00:20…)
-#vento_ms decimal, 1 decimal 0,0–30,0 m/s
-#direccion_graos enteiro 0–359
-#potencia_kw decimal, 1 decimal 0,0–3.000,0 kW
-#rotor_rpm decimal, 1 decimal 0,0–16,0 rpm
-#temp_xerador_c decimal, 1 decimal 10,0–90,0 °C
-#estado texto ok, alarma ou parado
+    for dia in range(0, num_dias):
+        for xer in range(1, 13):
 
-#Todos os campos son obrigatorios.
+            for i in range(0, 143):
+                lecturas.append(aeroxenerador(f"MB-{'{:0>2}'.format(xer)}", dia_actual, ult_vento, rng))
+                dia_actual += timedelta(minutes = 10)
+                ult_vento = lecturas[-1]["vento_ms"]
+            #Se hace una generación más para el último dato del día antes de reiniciar la variable de la hora
+            lecturas.append(aeroxenerador(f"MB-{'{:0>2}'.format(xer)}", dia_actual, ult_vento, rng))
+            dia_actual = datetime.strptime(f"{dia_actual.day}-{dia_actual.month}-{dia_actual.year} 00:00:00", "%d-%m-%Y %H:%M:%S")
 
-#2.2 Regras
-#1. Cada aeroxerador envía unha lectura cada 10 minutos, sen ocos nin repeticións: 144 lecturas por aeroxerador e día.
-#2. Potencia segundo o vento: 0 kW con vento menor de 3 m/s ou maior de 25 m/s; entre 3 e 12 m/s, a potencia sobe co vento; de 12 a 25 m/s, arredor dos 3.000 kW.
-#3. Estado:
-#– parado: potencia 0 kW e rotor 0 rpm;
-#– alarma: o aeroxerador segue funcionando, pero avisa dun problema (por exemplo, temperatura alta). Arredor do 1 % das lecturas;
-#– ok: o resto.
-#4. O vento dun aeroxerador cambia pouco dunha lectura á seguinte, e os aeroxeradores do parque teñen ventos parecidos á mesma hora.
-#A regra 4 non é obrigatoria, pero fai que os datos se parezan aos reais e que as consultas dean resultados con sentido.
+        dia_actual = datetime.strptime(f"{dia_actual.day}-{dia_actual.month}-{dia_actual.year} 00:00:00", "%d-%m-%Y %H:%M:%S")
+        dia_actual += timedelta(days = 1)
+
+    return lecturas
+
+def main():
+    ap = argparse.ArgumentParser(description="Xenera os datos dos eolicos")
+    ap.add_argument("--semente", type = int, default = 28)
+    ap.add_argument("--desde", type = datetime.fromisoformat, default = datetime.now(),
+                    help = "dia dende o que se empeza a xenerar (AAAA-MM-DD)")
+    ap.add_argument("--dias", type = int, default = 7, help = "número de dias con rexistros")
+    args = ap.parse_args()
+
+    rng = random.Random(args.semente)
+
+    return xerar_batch(args.desde, args.dias, rng)
+
+if __name__ == "__main__":
+    main()
