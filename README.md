@@ -600,7 +600,6 @@ docker compose exec cass1 nodetool status
 
 ```text
 Datacenter: dc1
-===============
 Status=Up/Down
 |/ State=Normal/Leaving/Joining/Moving
 --  Address     Load        Tokens  Owns (effective)  Host ID                               Rack 
@@ -633,7 +632,6 @@ Estado do clúster tras a incorporación de `cass4` e a limpeza (`nodetool statu
 
 ```text
 Datacenter: dc1
-===============
 Status=Up/Down
 |/ State=Normal/Leaving/Joining/Moving
 --  Address     Load        Tokens  Owns (effective)  Host ID                               Rack 
@@ -659,3 +657,131 @@ Files consultas_antes.txt and consultas_despois.txt are identical
 ```
 
 Os resultados son exactamente iguais antes e despois de ampliar o clúster, confirmando que a redistribución dos datos é transparente para a aplicación.
+
+## 5. Tolerancia a fallos e niveis de consistencia (Issue #5)
+
+### 5.1. Niveis de consistencia escollidos
+
+O keyspace `parque_eolico` está configurado con `NetworkTopologyStrategy` e un factor de replicación **$RF = 3$** no datacenter `dc1`. Isto implica que cada dato se almacena nos tres nodos do clúster (`cass1`, `cass2` e `cass3`), e que o quórum calcúlase como:
+
+$$\text{QUORUM} = \left\lfloor \frac{RF}{2} \right\rfloor + 1 = \left\lfloor \frac{3}{2} \right\rfloor + 1 = 2 \text{ nodos}$$
+
+En función da criticidade de cada operación do parque eólico, escolléronse os seguintes niveis de consistencia:
+
+| Operación | Táboas implicadas | Nivel de consistencia | Xustificación |
+| :--- | :--- | :---: | :--- |
+| **Escribir lecturas** | `lecturas_por_aeroxerador_dia`, `enerxia_por_aeroxerador_dia`, `ultima_lectura_aeroxerador` | `ONE` | Priorízase a **dispoñibilidade e baixa latencia** na inxesta continua de telemetría (1.728 lecturas diarias). Abonda con que un único nodo confirme a escritura en disco para non perder datos aínda que caian dous servidores; os restantes sincronízanse en segundo plano mediante *Hinted Handoff* ou *Read Repair*. |
+| **Ler lecturas** | `lecturas_por_aeroxerador_dia`, `enerxia_por_aeroxerador_dia`, `ultima_lectura_aeroxerador` | `QUORUM` | Require resposta de polo menos 2 nodos para asegurar que os informes diarios e cálculos de enerxía devolven información actualizada e coherente, mantendo a tolerancia ante a caída de 1 servidor. |
+| **Escribir alarmas** | `alarmas_por_dia` | `QUORUM` | As alarmas son eventos críticos de seguridade e mantemento. Exíxese confirmación en polo menos 2 réplicas antes de dar a escritura por válida, evitando que unha alarma se perda se cae un nodo antes de replicar. |
+| **Ler alarmas** | `alarmas_por_dia` | `QUORUM` | Ao combinar escritura en `QUORUM` (2 nodos) e lectura en `QUORUM` (2 nodos) cun factor de replicación de 3 ($2 + 2 > 3$), garántese **consistencia forte**: as lecturas sempre solapan polo menos cunha réplica actualizada e nunca devolven estados obsoletos. |
+
+---
+
+### 5.2. Control da consistencia desde Python (`--consistencia`)
+
+Para realizar as probas de tolerancia a fallos directamente desde a aplicación Python (sen recorrer só a `cqlsh`), utilízase o parámetro `--consistencia` implementado nos scripts `src/consultas.py` e `src/carga.py`.
+
+Internamente, ambos os scripts reciben o nivel indicado por liña de comandos (`ONE`, `QUORUM` ou `ALL`), tradúceno á constante correspondente de `cassandra.ConsistencyLevel` mediante `getattr(ConsistencyLevel, args.consistencia)` e asígnano directamente á propiedade `.consistency_level` das consultas preparadas (*prepared statements*) antes de executalas contra o clúster.
+
+---
+
+### 5.3. Probas de fallo desde Python
+
+Partindo do clúster cos tres nodos activos (`UN`) e os 7 días de datos cargados (12.096 lecturas e 131 alarmas), realizáronse dúas probas detendo contedores de Cassandra con `docker compose stop`.
+
+#### Proba 1: Operación exitosa cun nodo parado (`cass3` detido + `ONE`)
+
+1. **Estado do clúster:** Detense o nodo `cass3`, quedando 2 nodos activos (`cass1` e `cass2`) de 3.
+2. **Operación executada:** Lectura das alarmas do día `2026-11-01` (consulta C3) mediante `consultas.py` con nivel de consistencia `ONE`.
+
+```bash
+docker compose stop cass3
+docker compose exec app python consultas.py --dia 2026-11-01 --consulta 3 --consistencia ONE
+```
+
+**Saída obtida:**
+
+```text
+PARQUE EOLICO DE MONTE BRANAS
+Nivel de consistencia: ONE
+
+=== C3. ALARMAS DO PARQUE ===
+Data: 2026-11-01
+2026-11-01 00:50:00 | MB-07 | Vento: 9.9 m/s | Potencia: 2475.0 kW | Temperatura: 86.0 C | Estado: alarma
+2026-11-01 02:40:00 | MB-11 | Vento: 13.8 m/s | Potencia: 2993.8 kW | Temperatura: 89.0 C | Estado: alarma
+2026-11-01 03:00:00 | MB-12 | Vento: 10.0 m/s | Potencia: 2500.0 kW | Temperatura: 89.0 C | Estado: alarma
+2026-11-01 03:40:00 | MB-05 | Vento: 19.7 m/s | Potencia: 2994.5 kW | Temperatura: 89.0 C | Estado: alarma
+2026-11-01 04:00:00 | MB-09 | Vento: 3.4 m/s | Potencia: 850.0 kW | Temperatura: 86.0 C | Estado: alarma
+2026-11-01 04:10:00 | MB-10 | Vento: 11.1 m/s | Potencia: 2775.0 kW | Temperatura: 83.0 C | Estado: alarma
+2026-11-01 05:50:00 | MB-05 | Vento: 20.3 m/s | Potencia: 2982.1 kW | Temperatura: 87.0 C | Estado: alarma
+2026-11-01 06:50:00 | MB-12 | Vento: 15.0 m/s | Potencia: 2967.7 kW | Temperatura: 85.0 C | Estado: alarma
+2026-11-01 08:10:00 | MB-09 | Vento: 23.3 m/s | Potencia: 2997.8 kW | Temperatura: 84.0 C | Estado: alarma
+2026-11-01 10:40:00 | MB-02 | Vento: 22.9 m/s | Potencia: 2977.2 kW | Temperatura: 87.0 C | Estado: alarma
+2026-11-01 12:00:00 | MB-09 | Vento: 3.2 m/s | Potencia: 800.0 kW | Temperatura: 89.0 C | Estado: alarma
+2026-11-01 12:20:00 | MB-08 | Vento: 11.5 m/s | Potencia: 2875.0 kW | Temperatura: 87.0 C | Estado: alarma
+2026-11-01 16:50:00 | MB-06 | Vento: 11.1 m/s | Potencia: 2775.0 kW | Temperatura: 84.0 C | Estado: alarma
+2026-11-01 16:50:00 | MB-09 | Vento: 14.7 m/s | Potencia: 2984.0 kW | Temperatura: 81.0 C | Estado: alarma
+2026-11-01 18:30:00 | MB-04 | Vento: 11.0 m/s | Potencia: 2750.0 kW | Temperatura: 87.0 C | Estado: alarma
+2026-11-01 19:40:00 | MB-07 | Vento: 10.0 m/s | Potencia: 2500.0 kW | Temperatura: 86.0 C | Estado: alarma
+2026-11-01 20:00:00 | MB-05 | Vento: 19.4 m/s | Potencia: 2966.6 kW | Temperatura: 88.0 C | Estado: alarma
+2026-11-01 22:40:00 | MB-09 | Vento: 13.2 m/s | Potencia: 2994.8 kW | Temperatura: 85.0 C | Estado: alarma
+Total de alarmas: 18
+```
+
+* **Explicación:** Cunha replicación $RF = 3$, o nivel `ONE` require unicamente **1 réplica** para responder á lectura. Ao estar detido o nodo `cass3`, o clúster dispón de **2 réplicas activas** (`cass1` e `cass2`), superando o mínimo esixido ($2 \ge 1$), polo que a consulta devólvese con éxito e mínima latencia sen interrupción do servizo.
+
+---
+
+#### Proba 2: Operación fallida con dous nodos parados (`cass2` e `cass3` detidos + `QUORUM`)
+
+1. **Estado do clúster:** Detense tamén `cass2`, quedando parados 2 nodos (`cass2` e `cass3`) e só 1 nodo activo (`cass1`).
+2. **Operación executada:** Intento de escritura dun novo día de lecturas mediante `carga.py` con nivel de consistencia `QUORUM`.
+
+```bash
+docker compose stop cass2
+docker compose exec app python carga.py --desde 2026-11-10 --dias 1 --consistencia QUORUM
+```
+
+**Saída obtida:**
+
+```text
+Lecturas xeradas: 1728
+Nivel de consistencia: QUORUM
+Traceback (most recent call last):
+  File "/app/carga.py", line 216, in <module>
+    main()
+  File "/app/carga.py", line 210, in main
+    cargar_lecturas(sesion, lecturas, consistencia)
+  File "/app/carga.py", line 160, in cargar_lecturas
+    execute_concurrent_with_args(
+  File "cassandra/concurrent.py", line 169, in cassandra.concurrent.execute_concurrent_with_args
+  File "cassandra/concurrent.py", line 44, in cassandra.concurrent.execute_concurrent
+  File "cassandra/concurrent.py", line 140, in cassandra.concurrent.ConcurrentExecutorListResults.execute
+  File "cassandra/concurrent.py", line 71, in cassandra.concurrent._ConcurrentExecutor.execute
+  File "cassandra/concurrent.py", line 154, in cassandra.concurrent.ConcurrentExecutorListResults._results
+  File "cassandra/concurrent.py", line 158, in cassandra.concurrent.ConcurrentExecutorListResults._results
+cassandra.cluster.NoHostAvailable: ('Unable to complete the operation against any hosts', {<Host: 172.18.0.2:9042 dc1>: Unavailable('Error from server: code=1000 [Unavailable exception] message="Cannot achieve consistency level QUORUM" info={\'consistency\': \'QUORUM\', \'required_replicas\': 2, \'alive_replicas\': 1}')})
+```
+
+* **Explicación:** O nivel `QUORUM` esixe **2 réplicas dispoñibles** (`required_replicas: 2`), pero ao estaren parados `cass2` e `cass3` só queda **1 réplica activa** (`alive_replicas: 1`, correspondente a `cass1`). Como non se acada o mínimo esixido ($1 < 2$), Cassandra rexeita a operación inmediatamente lanzando a excepción `Unavailable` sen escribir datos inconsistentes.
+
+---
+
+#### Restauración do clúster
+
+Tras as probas, arríncanse de novo os nodos detidos e verifícase que os tres volven estar operativos (`UN`):
+
+```bash
+docker compose start cass2 cass3
+docker compose exec cass1 nodetool status
+```
+
+```text
+Datacenter: dc1
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address     Load        Tokens  Owns (effective)  Host ID                               Rack 
+UN  172.18.0.3  641.25 KiB  16      100.0%            a25a8a8d-672c-4e4c-8817-0797812d8260  rack1
+UN  172.18.0.4  765.87 KiB  16      100.0%            7eb1c69c-6b36-450d-af89-0e13532999df  rack1
+UN  172.18.0.2  97.17 KiB   16      100.0%            2a0379c6-075c-4506-9fd5-53d62c9010e4  rack1
+```
