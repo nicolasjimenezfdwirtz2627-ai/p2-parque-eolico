@@ -59,7 +59,7 @@ def mostrar_lectura(fila):
         f"{fila.aeroxerador_id} | "
         f"{fila.data_hora:%Y-%m-%d %H:%M:%S} | "
         f"Vento: {fila.vento_ms:.1f} m/s | "
-        f"Dirección: {fila.direccion_graos} graos | "
+        f"Dirección: {fila.direccion_grao} graos | "
         f"Potencia: {fila.potencia_kw:.1f} kW | "
         f"Rotor: {fila.rotor_rpm:.1f} rpm | "
         f"Temperatura: {fila.temp_xerador_c:.1f} C | "

@@ -15,12 +15,6 @@ NODOS = ["cass1", "cass2", "cass3"]
 KEYSPACE = "parque_eolico"
 
 
-def obter_campo(lectura, nome, alternativo):
-    """Permite utilizar os nomes actuais e os do contrato de datos."""
-    if nome in lectura:
-        return lectura[nome]
-    return lectura[alternativo]
-
 
 def normalizar_lectura(lectura):
     """Adapta os campos e tipos de datos ao esquema de Cassandra."""
@@ -33,19 +27,13 @@ def normalizar_lectura(lectura):
         hora = hora.astimezone(timezone.utc)
 
     return {
-        "aeroxerador_id": obter_campo(
-            lectura, "aeroxerador_id", "aeroxenerador_id"
-        ),
+        "aeroxerador_id": lectura["aeroxerador_id"],
         "data_hora": hora,
         "dia": hora.date(),
         "vento_ms": Decimal(str(lectura["vento_ms"])),
-        "direccion_graos": int(
-            obter_campo(lectura, "direccion_grao", "direccion_graos")
-        ),
+        "direccion_grao": int(lectura["direccion_grao"]),
         "potencia_kw": Decimal(str(lectura["potencia_kw"])),
-        "rotor_rpm": Decimal(str(
-            obter_campo(lectura, "rotor_rpm", "rotor_rmp")
-        )),
+        "rotor_rpm": Decimal(str(lectura["rotor_rpm"])),
         "temp_xerador_c": Decimal(str(lectura["temp_xerador_c"])),
         "estado": lectura["estado"]
     }
@@ -58,7 +46,7 @@ def preparar_consultas(sesion, consistencia):
         "lecturas": sesion.prepare("""
             INSERT INTO lecturas_por_aeroxerador_dia
             (aeroxerador_id, dia, data_hora, vento_ms,
-             direccion_graos, potencia_kw, rotor_rpm,
+             direccion_grao, potencia_kw, rotor_rpm,
              temp_xerador_c, estado)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """),
@@ -79,7 +67,7 @@ def preparar_consultas(sesion, consistencia):
         "ultimas": sesion.prepare("""
             INSERT INTO ultima_lectura_aeroxerador
             (aeroxerador_id, data_hora, vento_ms,
-             direccion_graos, potencia_kw, rotor_rpm,
+             direccion_grao, potencia_kw, rotor_rpm,
              temp_xerador_c, estado)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             USING TIMESTAMP ?
@@ -110,7 +98,7 @@ def cargar_lecturas(sesion, lecturas, consistencia):
             l["dia"],
             l["data_hora"],
             l["vento_ms"],
-            l["direccion_graos"],
+            l["direccion_grao"],
             l["potencia_kw"],
             l["rotor_rpm"],
             l["temp_xerador_c"],
@@ -152,7 +140,7 @@ def cargar_lecturas(sesion, lecturas, consistencia):
             l["aeroxerador_id"],
             l["data_hora"],
             l["vento_ms"],
-            l["direccion_graos"],
+            l["direccion_grao"],
             l["potencia_kw"],
             l["rotor_rpm"],
             l["temp_xerador_c"],

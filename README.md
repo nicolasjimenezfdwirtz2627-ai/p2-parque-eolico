@@ -1,18 +1,318 @@
-# p2-parque-eolico
+
+# P2 - Parque eólico de Monte Brañas
+
+Proxecto de Big Data Aplicado (UD1) para a creación dunha plataforma distribuída de almacenamento e consulta de lecturas de aeroxeradores mediante Apache Cassandra.
 
 ## 1. Infraestrutura e arranque do clúster
 
 ### Estrutura do repositorio
-- `compose.yaml`: definición dos 3 nodos de Cassandra (`cass1`, `cass2`, `cass3`) e do contedor cliente `app`.
-- `cql/esquema.cql`: creación do *keyspace* `parque_eolico` (factor de replicación 3 en `dc1`) e das táboas.
-- `src/`: scripts en Python e dependencias (`requirements.txt`).
+
+- `compose.yml`: definición dos tres nodos de Cassandra (`cass1`, `cass2`, `cass3`) e do contedor cliente `app`.
+- `cql/esquema.cql`: creación do keyspace `parque_eolico` e das catro táboas, cun factor de replicación de 3 en `dc1`.
+- `src/`: scripts en Python para a xeración, carga e consulta das lecturas.
+- `requirements.txt`: dependencias de Python necesarias para a aplicación.
 
 ### Arrancar o clúster de Cassandra
-Para levantar os tres nodos en segundo plano (arrancan de xeito secuencial grazas aos *healthchecks*):
+
+Para levantar os tres nodos en segundo plano (arrancan de xeito secuencial grazas aos healthchecks):
+
 ```bash
 docker compose up -d
 ```
 
+Para arrancar tamén o contedor da aplicación:
+
+```bash
+docker compose --profile app up -d
+```
+
+Comprobar o estado dos contedores:
+
+```bash
+docker compose --profile app ps
+```
+
+Comprobar o estado dos nodos de Cassandra:
+
+```bash
+docker compose exec cass1 nodetool status
+```
+
+Os tres nodos deben aparecer en estado `UN` (Up/Normal) dentro do datacenter `dc1`.
+
+### Inicialización do esquema
+
+```bash
+docker compose exec cass1 cqlsh -f /cql/esquema.cql
+```
+
+O keyspace utiliza `NetworkTopologyStrategy` cun factor de replicación de 3.
+
+### Comprobar o driver de Python
+
+```bash
+docker compose exec app python -c "import cassandra; print(cassandra.__version__)"
+```
+
+O contedor `app` comparte a rede Docker cos nodos de Cassandra, permitindo a conexión desde os scripts de Python.
+
+### Deter os contedores
+
+```bash
+docker compose --profile app down
+```
+
+Os datos consérvanse nos volumes persistentes de cada nodo.
+
+## 2. Xerador de lecturas (Issue #2)
+
+O script `src/xera_lecturas.py` xera lecturas simuladas dos 12 aeroxeradores do parque eólico de Monte Brañas, seguindo o contrato de datos establecido.
+
+A función `xerar_batch()` recibe unha data inicial, un número de días e un xerador de números aleatorios inicializado cunha semente. Devolve unha lista de dicionarios coas lecturas, que posteriormente utiliza o script de carga.
+
+### Características
+
+- 12 aeroxeradores identificados desde MB-01 ata MB-12.
+- Unha lectura cada 10 minutos.
+- 144 lecturas por aeroxerador e día.
+- 1728 lecturas diarias en todo o parque.
+- Campos, rangos e precisión decimal acordes co contrato de datos.
+- Potencia calculada en función da velocidade do vento.
+- Estados coherentes coa potencia e a velocidade do rotor.
+- Aproximadamente un 1 % de lecturas en estado de alarma.
+- Xeración reproducible mediante unha semente.
+
+### Parámetros
+
+| Parámetro | Descrición | Valor por defecto |
+|---|---|---|
+| `--desde` | Data inicial da xeración | Data actual |
+| `--dias` | Número de días | 7 |
+| `--semente` | Semente aleatoria | 28 |
+
+### Execución
+
+```bash
+docker compose exec app python xera_lecturas.py --desde 2026-11-01 --dias 7 --semente 28
+```
+
+O xerador pode executarse de maneira independente, aínda que a súa función principal é proporcionar as lecturas ao script `carga.py`. A execución directa non almacena os datos nin os mostra pola terminal.
+
+### Probas de validación
+
+Realizouse unha proba automática con sete días de datos, desde o 1 de novembro de 2026 e coa semente 28.
+
+Obtivéronse 12096 lecturas coa seguinte distribución de estados:
+
+| Estado | Lecturas | Porcentaxe |
+|---|---:|---:|
+| ok | 8427 | 69,67 % |
+| parado | 3538 | 29,25 % |
+| alarma | 131 | 1,08 % |
+| **Total** | **12096** | **100 %** |
+
+Comprobacións realizadas:
+
+- Número total de lecturas.
+- Nomes dos campos do contrato.
+- Identificadores dos 12 aeroxeradores.
+- Ausencia de ocos e duplicados.
+- Rangos e precisión decimal.
+- Coherencia da potencia coa velocidade do vento.
+- Coherencia dos estados coa potencia e o rotor.
+- Porcentaxe de alarmas próxima ao 1 %.
+- Reproducibilidade empregando a mesma semente.
+
+Resultado das probas:
+
+```text
+[OK] Número total de lecturas: 12096
+[OK] Campos do contrato correctos
+[OK] 12 aeroxeradores correctos
+[OK] Sen ocos nin duplicados
+[OK] Rangos e precisión decimal correctos
+[OK] Potencia coherente co vento
+[OK] Estados coherentes coa potencia e o rotor
+[OK] Porcentaxe de alarmas próxima ao 1 %
+[OK] Xeración reproducible coa mesma semente
+
+TODAS AS PROBAS SUPERADAS
+```
+
+Durante a revisión e integración da issue corrixíronse os nomes dos campos, a precisión decimal e a xeración dos estados de alarma para cumprir o contrato de datos.
+
+## 3. Modelo de datos (Issue #3)
+
+### 3.1. Paso do contrato de datos a tipos de CQL
+
+Para transformar o contrato de datos do sistema SCADA ás táboas de Cassandra, escolléronse os tipos de CQL que mellor se axustan ao dominio e á precisión de cada variable.
+
+| Campo | Tipo no contrato | Tipo en CQL | Xustificación |
+|---|---|---|---|
+| `aeroxerador_id` | texto (`MB-01` a `MB-12`) | `text` | Identificador alfanumérico de lonxitude variable. |
+| `data_hora` | data e hora | `timestamp` | Almacena a marca temporal con precisión de milisegundos e permite ordenar as lecturas cronoloxicamente. |
+| `dia` (campo derivado) | data (`YYYY-MM-DD`) | `date` | Extráese de `data_hora` para empregalo como parte da clave de partición e limitar o seu tamaño. |
+| `vento_ms` | decimal, 1 decimal | `decimal` | Permite almacenar valores decimais exactos, evitando os erros de representación dos tipos de coma flotante. |
+| `direccion_grao` | enteiro (0-359) | `int` | Enteiro de 32 bits con signo, suficiente para representar a dirección do vento. |
+| `potencia_kw` | decimal, 1 decimal | `decimal` | Permite almacenar a potencia con precisión decimal para calcular a enerxía producida. |
+| `rotor_rpm` | decimal, 1 decimal | `decimal` | Permite representar con precisión decimal as revolucións por minuto. |
+| `temp_xerador_c` | decimal, 1 decimal | `decimal` | Permite almacenar a temperatura coa precisión requirida. |
+| `estado` | texto (`ok`, `alarma`, `parado`) | `text` | Cadea de texto para representar os estados operativos. |
+
+O tipo `decimal` permite almacenar valores de precisión arbitraria. O cumprimento da precisión dun único decimal está controlado polo xerador de lecturas.
+
+### 3.2. Estratexia de replicación
+
+O keyspace `parque_eolico` está configurado mediante `NetworkTopologyStrategy`:
+
+```sql
+CREATE KEYSPACE IF NOT EXISTS parque_eolico
+WITH replication = {
+    'class': 'NetworkTopologyStrategy',
+    'dc1': 3
+};
+```
+
+O factor de replicación é 3, polo que, no clúster inicial de tres nodos, cada partición dispón dunha réplica en cada nodo.
+
+Esta configuración proporciona redundancia dos datos. A dispoñibilidade das operacións ante a caída de nodos depende tamén do nivel de consistencia empregado.
+
+### 3.3. Xustificación das claves de partición e columnas de agrupación
+
+O deseño segue o enfoque *query-driven*, creando unha táboa específica para cada consulta solicitada pola empresa.
+
+Este modelo utiliza a desnormalización para facilitar as consultas sen necesidade de realizar JOINs nin utilizar `ALLOW FILTERING`.
+
+Ademais, as claves escollidas garanten que ningunha partición medre indefinidamente co paso do tempo.
+
+#### Táboa 1. `lecturas_por_aeroxerador_dia`
+
+**Consulta:** lecturas dun aeroxerador nun día, das máis recentes ás máis antigas.
+
+- **Clave de partición:** `(aeroxerador_id, dia)`.
+- **Columna de agrupación:** `data_hora`.
+- **Orde:** descendente (`DESC`).
+
+A consulta filtra por un aeroxerador concreto e un día determinado:
+
+```sql
+WHERE aeroxerador_id = ? AND dia = ?
+```
+
+Ao combinar ambos os campos nunha clave de partición composta, todas as lecturas dese día para ese aeroxerador pertencen á mesma partición lóxica.
+
+Cassandra pode localizar as réplicas correspondentes sen necesidade de percorrer todas as particións da táboa.
+
+A columna de agrupación `data_hora` identifica cada lectura dentro da partición e permite recuperalas desde a máis recente ata a máis antiga.
+
+**Tamaño das particións ao cabo dun ano:**
+
+- 6 lecturas por hora.
+- 6 × 24 = 144 lecturas por aeroxerador e día.
+- 12 × 365 = 4380 particións nun ano de 365 días.
+
+Cada partición ten un máximo de **144 filas**, independentemente do número de anos almacenados.
+
+#### Táboa 2. `enerxia_por_aeroxerador_dia`
+
+**Consulta:** enerxía producida por un aeroxerador nun día.
+
+- **Clave de partición:** `(aeroxerador_id, dia)`.
+- **Columna de agrupación:** `data_hora`.
+
+A consulta necesita acceder aos rexistros dun aeroxerador nun día concreto para calcular a enerxía producida.
+
+Utilízase a mesma clave de partición que na táboa anterior, pero almacénanse unicamente os campos necesarios para o cálculo.
+
+A columna `data_hora` permite identificar de maneira independente cada lectura de potencia, evitando que se sobrescriban as lecturas correspondentes a distintas horas.
+
+A enerxía diaria calcúlase sumando as potencias das lecturas e multiplicando o resultado por 10/60, xa que cada lectura representa un intervalo de dez minutos.
+
+**Tamaño das particións ao cabo dun ano:**
+
+- 4380 particións nun ano de 365 días.
+- Máximo de **144 filas por partición**.
+
+#### Táboa 3. `alarmas_por_dia`
+
+**Consulta:** alarmas dun día en todo o parque, en orde horaria.
+
+- **Clave de partición:** `dia`.
+- **Columnas de agrupación:** `data_hora`, `aeroxerador_id`.
+- **Orde:** ascendente (`ASC`) en ambas as columnas.
+
+A consulta necesita recuperar todas as alarmas do parque para unha data concreta:
+
+```sql
+WHERE dia = ?
+```
+
+Nesta táboa almacénanse unicamente as lecturas que teñen estado `alarma`.
+
+A columna `data_hora` permite obter os rexistros en orde cronolóxica.
+
+Engádese `aeroxerador_id` como segunda columna de agrupación para garantir a unicidade da clave primaria. Deste xeito, se dous aeroxeradores entran en alarma no mesmo intervalo de dez minutos, as súas lecturas non se sobrescriben entre si.
+
+**Tamaño das particións ao cabo dun ano:**
+
+- 12 × 144 = 1728 lecturas diarias en todo o parque.
+- 1728 × 0,01 = aproximadamente 17 alarmas diarias.
+- Ata 365 particións nun ano de 365 días.
+
+No peor escenario posible, se todas as lecturas do día estivesen en estado de alarma, o máximo sería de **1728 filas por partición**.
+
+#### Táboa 4. `ultima_lectura_aeroxerador`
+
+**Consulta:** última lectura de cada aeroxerador do parque para o panel de control.
+
+- **Clave de partición:** `aeroxerador_id`.
+- **Columnas de agrupación:** ningunha.
+
+O panel de control necesita coñecer o estado máis recente de cada aeroxerador, sen recuperar todo o seu historial.
+
+Ao utilizar unicamente `aeroxerador_id` como clave primaria, as operacións de inserción ou actualización (UPSERT) actúan sobre a mesma fila do aeroxerador.
+
+Non obstante, un UPSERT por si só non garante que se conserve a lectura cronoloxicamente máis recente.
+
+Para resolver este problema, a implementación do script `carga.py` utiliza `USING TIMESTAMP` coa marca temporal da lectura, evitando que unha lectura antiga substitúa outra máis recente.
+
+**Tamaño das particións ao cabo dun ano:**
+
+- 12 particións, unha por aeroxerador.
+- **1 fila por partición**.
+
+O tamaño mantense constante independentemente do tempo transcorrido.
+
+### 3.4. Resumo do modelo de datos
+
+| Táboa | Clave de partición | Columnas de agrupación | Máximo de filas por partición | Particións nun ano |
+|---|---|---|---:|---:|
+| `lecturas_por_aeroxerador_dia` | `(aeroxerador_id, dia)` | `data_hora DESC` | 144 | 4380 |
+| `enerxia_por_aeroxerador_dia` | `(aeroxerador_id, dia)` | `data_hora ASC` | 144 | 4380 |
+| `alarmas_por_dia` | `dia` | `data_hora ASC, aeroxerador_id ASC` | 1728 | Ata 365 |
+| `ultima_lectura_aeroxerador` | `aeroxerador_id` | Ningunha | 1 | 12 |
+
+Os cálculos corresponden aos 12 aeroxeradores do parque de Monte Brañas durante un ano de 365 días.
+
+O modelo permite que aumente o volume total de datos sen que as particións medren indefinidamente. A desnormalización implica almacenar parte da información en varias táboas, a cambio de facilitar as consultas previstas.
+
+Durante a integración da issue unificouse o nome do campo `direccion_grao` co contrato de datos e adaptouse o nome do datacenter a `dc1`, mantendo a compatibilidade coa infraestrutura e co xerador de lecturas.
+
+### 3.5. Validación do esquema
+
+Durante a integración da issue realizouse unha proba de creación do esquema nun keyspace temporal denominado `parque_eolico_issue3_test`, evitando modificar os datos das probas anteriores.
+
+Comprobouse mediante `DESCRIBE KEYSPACE` que:
+
+- O keyspace utiliza `NetworkTopologyStrategy`.
+- O factor de replicación é 3 no datacenter `dc1`.
+- As catro táboas créanse correctamente.
+- As claves de partición e as columnas de agrupación coinciden co modelo deseñado.
+- Os tipos e os nomes dos campos coinciden co contrato de datos.
+
+Os tres nodos do clúster atopábanse en estado `UN` durante a validación.
+
+A creación do esquema completouse sen erros.
 
 ## 4. Carga de datos e consultas (Issue #4)
 
@@ -33,19 +333,19 @@ Para realizar a carga:
 
 - Empreguei consultas preparadas (*prepared statements*) para reutilizar as instrucións CQL.
 - Adaptei os tipos de datos de Python aos tipos definidos no esquema de Cassandra.
+- Convertín os valores decimais ao tipo `Decimal`.
+- Normalicei as marcas temporais a UTC e obtiven o campo derivado `dia`.
 - Utilicei insercións concorrentes, cun máximo de 32 operacións simultáneas.
 - Engadín un parámetro para seleccionar o nivel de consistencia.
-- Utilicei a data e hora da lectura como marca temporal de escritura na táboa de últimas lecturas mediante `USING TIMESTAMP`, evitando que unha lectura antiga substitúa outra máis recente.
+- Utilicei `USING TIMESTAMP` coa marca temporal da lectura na táboa de últimas lecturas, evitando que unha lectura antiga substitúa outra máis recente.
 
 #### Execución
 
-Unha vez integrado o xerador de lecturas e creado o esquema definitivo, o comando de carga será:
+Unha vez arrancado o clúster e inicializado o esquema, a carga realízase mediante:
 
 ```bash
 docker compose exec app python carga.py --desde 2026-11-01 --dias 7 --semente 28
 ```
-
-Parámetros dispoñibles:
 
 | Parámetro | Descrición | Valor por defecto |
 |---|---|---|
@@ -53,6 +353,8 @@ Parámetros dispoñibles:
 | `--dias` | Número de días | 7 |
 | `--semente` | Semente para reproducir os datos | 28 |
 | `--consistencia` | Nivel de consistencia: ONE, QUORUM ou ALL | QUORUM |
+
+O nivel de consistencia é configurable para facilitar as posteriores probas de tolerancia a fallos.
 
 ### 4.2. Consultas
 
@@ -69,7 +371,17 @@ As consultas utilizan as claves de partición das táboas, evitando percorridos 
 
 Para calcular a enerxía producida, sumei as potencias das lecturas e multipliquei o resultado por 10/60, xa que cada lectura representa un intervalo de dez minutos.
 
-Utilicei o tipo `Decimal` para manter a precisión dos cálculos e expresar o resultado en kWh.
+A fórmula empregada é:
+
+$$
+E = \sum_{i=1}^{n} P_i \cdot \frac{10}{60}
+$$
+
+Utilicei o tipo `Decimal` para manter a precisión dos cálculos e expresar o resultado en kWh, redondeado a dous decimais.
+
+Na consulta das últimas lecturas realicei unha consulta por cada aeroxerador utilizando a súa clave primaria.
+
+Ademais, mantiven unha orde determinista na presentación dos resultados para facilitar a comparación das consultas antes e despois da ampliación do clúster.
 
 #### Execución
 
@@ -90,77 +402,186 @@ docker compose exec app python consultas.py --dia 2026-11-01 --aeroxerador MB-01
 | `--dia` | Data das consultas diarias | Obrigatorio |
 | `--aeroxerador` | Identificador do aeroxerador | MB-01 |
 | `--consulta` | Consulta 1, 2, 3, 4 ou todas | todas |
-| `--consistencia` | Nivel de consistencia | QUORUM |
+| `--consistencia` | Nivel de consistencia: ONE, QUORUM ou ALL | QUORUM |
 
 A consulta C4 devolve as últimas lecturas dispoñibles, independentemente da data indicada no parámetro `--dia`.
 
-### 4.3. Probas de funcionamento
+### 4.3. Validación definitiva da integración
 
-Realicei as probas desde o contedor `app`, conectado á mesma rede Docker que os tres nodos de Cassandra.
+Unha vez integradas as issues #1, #2 e #3, adaptei os scripts de carga e consultas aos nomes definitivos do contrato de datos.
 
-Durante as probas utilicei un nivel de consistencia QUORUM.
+Para evitar que os datos das probas provisionais interferisen nos resultados, creei un entorno Docker independente, denominado `parque-eolico-validacion`, con novos contedores, rede e volumes.
 
-#### Proba 1. Carga dun día
-
-Carguei as lecturas correspondentes ao 1 de novembro de 2026, empregando a semente 28.
-
-| Táboa | Rexistros almacenados |
-|---|---:|
-| Lecturas | 1728 |
-| Enerxía | 1728 |
-| Alarmas | 55 |
-| Últimas lecturas | 12 |
-
-Comprobei mediante consultas CQL que o número de rexistros almacenados coincidía co resultado do script de carga.
-
-#### Proba 2. Validación das consultas
-
-Executei as catro consultas e obtiven os seguintes resultados:
-
-| Consulta | Resultado |
-|---|---|
-| C1 | 144 lecturas de MB-01, en orde descendente |
-| C2 | 44972,73 kWh producidos por MB-01 |
-| C3 | 55 alarmas en orde cronolóxica |
-| C4 | 12 últimas lecturas, correspondentes ás 23:50 |
-
-#### Proba 3. Carga de sete días
-
-Ampliei a carga ao período comprendido entre o 1 e o 7 de novembro de 2026.
-
-| Táboa | Rexistros almacenados |
-|---|---:|
-| Lecturas | 12096 |
-| Enerxía | 12096 |
-| Alarmas | 343 |
-| Últimas lecturas | 12 |
-
-Comprobei que non se duplicaron as filas correspondentes ao primeiro día, xa que Cassandra utiliza as claves primarias para identificar cada rexistro.
-
-#### Proba 4. Protección fronte a lecturas antigas
-
-Despois de cargar os sete días, gardei a saída da consulta C4 nun ficheiro temporal.
-
-Volvín cargar as lecturas do primeiro día e executei novamente a consulta C4, gardando o resultado noutro ficheiro.
-
-Comparei ambos os ficheiros:
+Deste xeito, puiden comprobar o funcionamento do proxecto desde cero, empregando exclusivamente os ficheiros definitivos do repositorio.
 
 ```bash
-diff -s /tmp/ultimas_antes.txt /tmp/ultimas_despois.txt
+docker compose -p parque-eolico-validacion --profile app up -d --wait
+```
+
+Comprobei que:
+
+- Os tres nodos estaban en estado `UN`.
+- O datacenter era `dc1`.
+- O driver de Cassandra para Python estaba dispoñible (versión 3.30.1).
+- O esquema creaba correctamente as catro táboas.
+- O keyspace utilizaba `NetworkTopologyStrategy` cun factor de replicación de 3.
+- O xerador e o script de carga eran compatibles cos campos definitivos.
+
+Todas as probas de integración realizáronse cun nivel de consistencia QUORUM.
+
+### 4.4. Probas de funcionamento
+
+#### Proba 1. Carga de sete días
+
+Carguei as lecturas comprendidas entre o 1 e o 7 de novembro de 2026, empregando a semente 28.
+
+```bash
+docker compose -p parque-eolico-validacion exec app python carga.py --desde 2026-11-01 --dias 7 --semente 28
 ```
 
 Resultado:
 
 ```text
-Files /tmp/ultimas_antes.txt and /tmp/ultimas_despois.txt are identical
+Lecturas xeradas: 12096
+Nivel de consistencia: QUORUM
+lecturas: 12096 insercións procesadas
+enerxia: 12096 insercións procesadas
+alarmas: 131 insercións procesadas
+ultimas: 12 insercións procesadas
+
+Carga completada correctamente.
 ```
 
-Deste xeito, comprobei que a carga de lecturas antigas non substitúe as lecturas máis recentes dos aeroxeradores.
+Comprobei mediante consultas a Cassandra que o número de rexistros almacenados coincidía cos resultados da carga.
 
-### 4.4. Estado da integración
+| Táboa | Rexistros esperados | Rexistros obtidos |
+|---|---:|---:|
+| Lecturas | 12096 | 12096 |
+| Enerxía | 12096 | 12096 |
+| Alarmas | 131 | 131 |
+| Últimas lecturas | 12 | 12 |
 
-As probas realizáronse empregando versións provisionais do xerador de lecturas (Issue #2) e do modelo de datos (Issue #3), sen modificar as ramas dos demais membros do grupo.
+A distribución de estados foi a seguinte:
 
-Os resultados validan o funcionamento da carga e das consultas, pero será necesario repetir as probas de integración cando estean dispoñibles as versións definitivas das dependencias.
+| Estado | Lecturas | Porcentaxe |
+|---|---:|---:|
+| ok | 8427 | 69,67 % |
+| parado | 3538 | 29,25 % |
+| alarma | 131 | 1,08 % |
+| Total | 12096 | 100 % |
 
-O número de alarmas poderá variar tras as correccións do xerador.
+#### Proba 2. Execución das catro consultas
+
+Executei as catro consultas para o aeroxerador MB-01 e o día 1 de novembro de 2026.
+
+```bash
+docker compose -p parque-eolico-validacion exec app python consultas.py --dia 2026-11-01 --aeroxerador MB-01
+```
+
+| Consulta | Resultado obtido |
+|---|---|
+| C1 | 144 lecturas, desde as 23:50 ata as 00:00 |
+| C2 | 44880,55 kWh de enerxía producida |
+| C3 | 18 alarmas do parque nese día |
+| C4 | 12 últimas lecturas, correspondentes ao 7 de novembro ás 23:50 |
+
+Todas as consultas devolveron os resultados esperados.
+
+#### Proba 3. Validación automática das consultas
+
+Realicei unha proba automática para comprobar os resultados almacenados en Cassandra fronte aos datos proporcionados polo xerador.
+
+Non limitei a comprobación a un único aeroxerador ou día, senón que validei os 12 aeroxeradores durante os sete días.
+
+Comprobei:
+
+- As 84 particións diarias da táboa de lecturas.
+- As 144 lecturas de cada partición, sen ocos nin duplicados.
+- A orde descendente das lecturas.
+- O cálculo da enerxía nas 84 particións, comparándoo cos datos do xerador.
+- As 131 alarmas e a súa orde cronolóxica.
+- Que todas as alarmas corresponden a aeroxeradores en funcionamento.
+- A última lectura de cada un dos 12 aeroxeradores.
+
+Resultado:
+
+```text
+[OK] C1: 84 particións con 144 lecturas
+[OK] Lecturas ordenadas, sen ocos nin duplicados
+[OK] C2: enerxía correcta nas 84 particións
+[OK] C3: 131 alarmas correctas e ordenadas
+[OK] C4: últimas lecturas dos 12 aeroxeradores
+
+Distribución de estados:
+alarma: 131
+ok: 8427
+parado: 3538
+
+TODAS AS PROBAS DE INTEGRACION SUPERADAS
+```
+
+#### Proba 4. Reproducibilidade das consultas
+
+Executei dúas veces as mesmas consultas, sen modificar os datos almacenados, e gardei os resultados en ficheiros temporais.
+
+```bash
+docker compose -p parque-eolico-validacion exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > /tmp/consultas_definitivas.txt
+
+docker compose -p parque-eolico-validacion exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > /tmp/consultas_repeticion.txt
+
+diff -s /tmp/consultas_definitivas.txt /tmp/consultas_repeticion.txt
+```
+
+Resultado:
+
+```text
+Files /tmp/consultas_definitivas.txt and /tmp/consultas_repeticion.txt are identical
+```
+
+Comprobei que a saída das consultas é reproducible, o que facilitará a comparación dos resultados durante as probas de crecemento do clúster.
+
+#### Proba 5. Recarga de datos antigos
+
+Despois de cargar os sete días, volvín cargar as lecturas correspondentes ao primeiro día, utilizando a mesma semente.
+
+```bash
+docker compose -p parque-eolico-validacion exec app python carga.py --desde 2026-11-01 --dias 1 --semente 28
+```
+
+Executei novamente as catro consultas e comparei os resultados cos anteriores.
+
+```bash
+docker compose -p parque-eolico-validacion exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > /tmp/consultas_recarga.txt
+
+diff -s /tmp/consultas_definitivas.txt /tmp/consultas_recarga.txt
+```
+
+Resultado:
+
+```text
+Files /tmp/consultas_definitivas.txt and /tmp/consultas_recarga.txt are identical
+```
+
+Comprobei que as lecturas antigas non substituíron as últimas lecturas do 7 de novembro.
+
+Finalmente, realicei unha comprobación dos rexistros almacenados mediante Python e o driver de Cassandra.
+
+```text
+[OK] lecturas_por_aeroxerador_dia: 12096 rexistros
+[OK] enerxia_por_aeroxerador_dia: 12096 rexistros
+[OK] alarmas_por_dia: 131 rexistros
+[OK] ultima_lectura_aeroxerador: 12 rexistros
+
+PROBA DE RECARGA SUPERADA
+Non se duplicaron os rexistros
+```
+
+Deste xeito, comprobei que a recarga dos mesmos datos non produce duplicados nin altera os resultados das consultas.
+
+### 4.5. Conclusión
+
+As probas realizadas permitíronme verificar o funcionamento conxunto da infraestrutura, o xerador, o modelo de datos e os scripts de carga e consultas.
+
+A aplicación cumpre os requisitos correspondentes á issue #4 e queda preparada para as posteriores probas de consistencia, tolerancia a fallos, recuperación de nodos e crecemento do clúster.
+
+Como limitación, a recarga dun mesmo período con datos diferentes podería requirir a eliminación das alarmas anteriores dese período. As probas de recarga realizáronse empregando a mesma semente e os mesmos datos.
