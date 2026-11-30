@@ -2,6 +2,8 @@
 
 Proxecto de Big Data Aplicado (UD1) para a creación dunha plataforma distribuída de almacenamento e consulta de lecturas de aeroxeradores mediante Apache Cassandra.
 
+**Autores:** Marta Mariño, Aroa Torres, Nicolás Jiménez e Mel Varela.
+
 ## 1. Infraestrutura e arranque do clúster
 
 ### Estrutura do repositorio
