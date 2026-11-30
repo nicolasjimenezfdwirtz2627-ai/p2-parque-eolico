@@ -314,3 +314,274 @@ Os tres nodos do clúster atopábanse en estado `UN` durante a validación.
 
 A creación do esquema completouse sen erros.
 
+## 4. Carga de datos e consultas (Issue #4)
+
+### 4.1. Carga de lecturas
+
+Implementei o script `src/carga.py`, encargado de obter as lecturas xeradas por `xera_lecturas.py` e almacenalas nas catro táboas de Cassandra.
+
+A carga distribúe os datos da seguinte maneira:
+
+| Táboa | Datos almacenados |
+|---|---|
+| `lecturas_por_aeroxerador_dia` | Todas as lecturas completas |
+| `enerxia_por_aeroxerador_dia` | Datos necesarios para calcular a enerxía producida |
+| `alarmas_por_dia` | Lecturas con estado `alarma` |
+| `ultima_lectura_aeroxerador` | Lectura máis recente de cada aeroxerador |
+
+Para realizar a carga:
+
+- Empreguei consultas preparadas (*prepared statements*) para reutilizar as instrucións CQL.
+- Adaptei os tipos de datos de Python aos tipos definidos no esquema de Cassandra.
+- Convertín os valores decimais ao tipo `Decimal`.
+- Normalicei as marcas temporais a UTC e obtiven o campo derivado `dia`.
+- Utilicei insercións concorrentes, cun máximo de 32 operacións simultáneas.
+- Engadín un parámetro para seleccionar o nivel de consistencia.
+- Utilicei `USING TIMESTAMP` coa marca temporal da lectura na táboa de últimas lecturas, evitando que unha lectura antiga substitúa outra máis recente.
+
+#### Execución
+
+Unha vez arrancado o clúster e inicializado o esquema, a carga realízase mediante:
+
+```bash
+docker compose exec app python carga.py --desde 2026-11-01 --dias 7 --semente 28
+```
+
+| Parámetro | Descrición | Valor por defecto |
+|---|---|---|
+| `--desde` | Data inicial das lecturas | Obrigatorio |
+| `--dias` | Número de días | 7 |
+| `--semente` | Semente para reproducir os datos | 28 |
+| `--consistencia` | Nivel de consistencia: ONE, QUORUM ou ALL | QUORUM |
+
+O nivel de consistencia é configurable para facilitar as posteriores probas de tolerancia a fallos.
+
+### 4.2. Consultas
+
+Implementei o script `src/consultas.py` para responder ás catro preguntas solicitadas pola empresa.
+
+| Consulta | Descrición |
+|---|---|
+| C1 | Lecturas dun aeroxerador nun día, das máis recentes ás máis antigas |
+| C2 | Enerxía producida por un aeroxerador nun día |
+| C3 | Alarmas de todo o parque nun día, en orde horaria |
+| C4 | Última lectura de cada aeroxerador do parque |
+
+As consultas utilizan as claves de partición das táboas, evitando percorridos completos e o uso de `ALLOW FILTERING`.
+
+Para calcular a enerxía producida, sumei as potencias das lecturas e multipliquei o resultado por 10/60, xa que cada lectura representa un intervalo de dez minutos.
+
+A fórmula empregada é:
+
+$$
+E = \sum_{i=1}^{n} P_i \cdot \frac{10}{60}
+$$
+
+Utilicei o tipo `Decimal` para manter a precisión dos cálculos e expresar o resultado en kWh, redondeado a dous decimais.
+
+Na consulta das últimas lecturas realicei unha consulta por cada aeroxerador utilizando a súa clave primaria.
+
+Ademais, mantiven unha orde determinista na presentación dos resultados para facilitar a comparación das consultas antes e despois da ampliación do clúster.
+
+#### Execución
+
+Para executar as catro consultas:
+
+```bash
+docker compose exec app python consultas.py --dia 2026-11-01 --aeroxerador MB-01
+```
+
+Tamén é posible executar unha consulta individual:
+
+```bash
+docker compose exec app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 --consulta 2
+```
+
+| Parámetro | Descrición | Valor por defecto |
+|---|---|---|
+| `--dia` | Data das consultas diarias | Obrigatorio |
+| `--aeroxerador` | Identificador do aeroxerador | MB-01 |
+| `--consulta` | Consulta 1, 2, 3, 4 ou todas | todas |
+| `--consistencia` | Nivel de consistencia: ONE, QUORUM ou ALL | QUORUM |
+
+A consulta C4 devolve as últimas lecturas dispoñibles, independentemente da data indicada no parámetro `--dia`.
+
+### 4.3. Validación definitiva da integración
+
+Unha vez integradas as issues #1, #2 e #3, adaptei os scripts de carga e consultas aos nomes definitivos do contrato de datos.
+
+Para evitar que os datos das probas provisionais interferisen nos resultados, creei un entorno Docker independente, denominado `parque-eolico-validacion`, con novos contedores, rede e volumes.
+
+Deste xeito, puiden comprobar o funcionamento do proxecto desde cero, empregando exclusivamente os ficheiros definitivos do repositorio.
+
+```bash
+docker compose -p parque-eolico-validacion --profile app up -d --wait
+```
+
+Comprobei que:
+
+- Os tres nodos estaban en estado `UN`.
+- O datacenter era `dc1`.
+- O driver de Cassandra para Python estaba dispoñible (versión 3.30.1).
+- O esquema creaba correctamente as catro táboas.
+- O keyspace utilizaba `NetworkTopologyStrategy` cun factor de replicación de 3.
+- O xerador e o script de carga eran compatibles cos campos definitivos.
+
+Todas as probas de integración realizáronse cun nivel de consistencia QUORUM.
+
+### 4.4. Probas de funcionamento
+
+#### Proba 1. Carga de sete días
+
+Carguei as lecturas comprendidas entre o 1 e o 7 de novembro de 2026, empregando a semente 28.
+
+```bash
+docker compose -p parque-eolico-validacion exec app python carga.py --desde 2026-11-01 --dias 7 --semente 28
+```
+
+Resultado:
+
+```text
+Lecturas xeradas: 12096
+Nivel de consistencia: QUORUM
+lecturas: 12096 insercións procesadas
+enerxia: 12096 insercións procesadas
+alarmas: 131 insercións procesadas
+ultimas: 12 insercións procesadas
+
+Carga completada correctamente.
+```
+
+Comprobei mediante consultas a Cassandra que o número de rexistros almacenados coincidía cos resultados da carga.
+
+| Táboa | Rexistros esperados | Rexistros obtidos |
+|---|---:|---:|
+| Lecturas | 12096 | 12096 |
+| Enerxía | 12096 | 12096 |
+| Alarmas | 131 | 131 |
+| Últimas lecturas | 12 | 12 |
+
+A distribución de estados foi a seguinte:
+
+| Estado | Lecturas | Porcentaxe |
+|---|---:|---:|
+| ok | 8427 | 69,67 % |
+| parado | 3538 | 29,25 % |
+| alarma | 131 | 1,08 % |
+| Total | 12096 | 100 % |
+
+#### Proba 2. Execución das catro consultas
+
+Executei as catro consultas para o aeroxerador MB-01 e o día 1 de novembro de 2026.
+
+```bash
+docker compose -p parque-eolico-validacion exec app python consultas.py --dia 2026-11-01 --aeroxerador MB-01
+```
+
+| Consulta | Resultado obtido |
+|---|---|
+| C1 | 144 lecturas, desde as 23:50 ata as 00:00 |
+| C2 | 44880,55 kWh de enerxía producida |
+| C3 | 18 alarmas do parque nese día |
+| C4 | 12 últimas lecturas, correspondentes ao 7 de novembro ás 23:50 |
+
+Todas as consultas devolveron os resultados esperados.
+
+#### Proba 3. Validación automática das consultas
+
+Realicei unha proba automática para comprobar os resultados almacenados en Cassandra fronte aos datos proporcionados polo xerador.
+
+Non limitei a comprobación a un único aeroxerador ou día, senón que validei os 12 aeroxeradores durante os sete días.
+
+Comprobei:
+
+- As 84 particións diarias da táboa de lecturas.
+- As 144 lecturas de cada partición, sen ocos nin duplicados.
+- A orde descendente das lecturas.
+- O cálculo da enerxía nas 84 particións, comparándoo cos datos do xerador.
+- As 131 alarmas e a súa orde cronolóxica.
+- Que todas as alarmas corresponden a aeroxeradores en funcionamento.
+- A última lectura de cada un dos 12 aeroxeradores.
+
+Resultado:
+
+```text
+[OK] C1: 84 particións con 144 lecturas
+[OK] Lecturas ordenadas, sen ocos nin duplicados
+[OK] C2: enerxía correcta nas 84 particións
+[OK] C3: 131 alarmas correctas e ordenadas
+[OK] C4: últimas lecturas dos 12 aeroxeradores
+
+Distribución de estados:
+alarma: 131
+ok: 8427
+parado: 3538
+
+TODAS AS PROBAS DE INTEGRACION SUPERADAS
+```
+
+#### Proba 4. Reproducibilidade das consultas
+
+Executei dúas veces as mesmas consultas, sen modificar os datos almacenados, e gardei os resultados en ficheiros temporais.
+
+```bash
+docker compose -p parque-eolico-validacion exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > /tmp/consultas_definitivas.txt
+
+docker compose -p parque-eolico-validacion exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > /tmp/consultas_repeticion.txt
+
+diff -s /tmp/consultas_definitivas.txt /tmp/consultas_repeticion.txt
+```
+
+Resultado:
+
+```text
+Files /tmp/consultas_definitivas.txt and /tmp/consultas_repeticion.txt are identical
+```
+
+Comprobei que a saída das consultas é reproducible, o que facilitará a comparación dos resultados durante as probas de crecemento do clúster.
+
+#### Proba 5. Recarga de datos antigos
+
+Despois de cargar os sete días, volvín cargar as lecturas correspondentes ao primeiro día, utilizando a mesma semente.
+
+```bash
+docker compose -p parque-eolico-validacion exec app python carga.py --desde 2026-11-01 --dias 1 --semente 28
+```
+
+Executei novamente as catro consultas e comparei os resultados cos anteriores.
+
+```bash
+docker compose -p parque-eolico-validacion exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > /tmp/consultas_recarga.txt
+
+diff -s /tmp/consultas_definitivas.txt /tmp/consultas_recarga.txt
+```
+
+Resultado:
+
+```text
+Files /tmp/consultas_definitivas.txt and /tmp/consultas_recarga.txt are identical
+```
+
+Comprobei que as lecturas antigas non substituíron as últimas lecturas do 7 de novembro.
+
+Finalmente, realicei unha comprobación dos rexistros almacenados mediante Python e o driver de Cassandra.
+
+```text
+[OK] lecturas_por_aeroxerador_dia: 12096 rexistros
+[OK] enerxia_por_aeroxerador_dia: 12096 rexistros
+[OK] alarmas_por_dia: 131 rexistros
+[OK] ultima_lectura_aeroxerador: 12 rexistros
+
+PROBA DE RECARGA SUPERADA
+Non se duplicaron os rexistros
+```
+
+Deste xeito, comprobei que a recarga dos mesmos datos non produce duplicados nin altera os resultados das consultas.
+
+### 4.5. Conclusión
+
+As probas realizadas permitíronme verificar o funcionamento conxunto da infraestrutura, o xerador, o modelo de datos e os scripts de carga e consultas.
+
+A aplicación cumpre os requisitos correspondentes á issue #4 e queda preparada para as posteriores probas de consistencia, tolerancia a fallos, recuperación de nodos e crecemento do clúster.
+
+Como limitación, a recarga dun mesmo período con datos diferentes podería requirir a eliminación das alarmas anteriores dese período. As probas de recarga realizáronse empregando a mesma semente e os mesmos datos.
