@@ -1,12 +1,11 @@
 import argparse
-import csv
 import random
 from datetime import datetime, timedelta
 
 def aeroxenerador(id: str, hora: datetime, ult_vento: float, rng):
 
     vento = ult_vento + (rng.randint(-50, 50) / 10)
-    vento = round(vento, 2)
+    vento = round(vento, 1)
     if(vento < 0.0):
         vento = 0.0
     elif(vento > 30.0):
@@ -26,42 +25,41 @@ def aeroxenerador(id: str, hora: datetime, ult_vento: float, rng):
     else:
         potencia = 3000 + (rng.randint(-400, 00) / 10)
 
-    potencia = round(potencia, 2)
+    potencia = round(potencia, 1)
 
     rotor = potencia / 187.5
     if rotor > 15.7:
         rotor = 16.0
-    rotor = round(rotor, 2)
+    rotor = round(rotor, 1)
 
     temp = potencia / 43
     if temp == 0:
         temp = rng.randint(100, 150) / 10
-    temp = round(temp, 2)
+    temp = round(temp, 1)
 
-    if(rng.randint(0, 100) < 98):
-        if(rotor == 0):
-            estado = "parado"
-        else:
-            estado = "ok"
-    else:
+    if rotor == 0:
+        estado = "parado"
+    elif rng.random() < 0.015:
         estado = "alarma"
-        temp = rng.randint(80, 90)
-    
+        temp = float(rng.randint(80, 90))
+    else:
+        estado = "ok"
+
     return {
-        "aeroxenerador_id" : id,
-        "data_hora" : hora,
-        "vento_ms" : vento,
-        "direccion_graos" : dire,
+        "aeroxerador_id": id,
+        "data_hora": hora,
+        "vento_ms": vento,
+        "direccion_grao": dire,
         "potencia_kw": potencia,
-        "rotor_rmp" : rotor,
-        "temp_xerador_c" : temp,
-        "estado" : estado
+        "rotor_rpm": rotor,
+        "temp_xerador_c": temp,
+        "estado": estado
     }
 
 def xerar_batch(dia_inicial: datetime, num_dias, rng):
 
     lecturas = []
-    ult_vento = round((rng.randint(0, 300) / 10), 2)
+    ult_vento = round((rng.randint(0, 300) / 10), 1)
     dia_actual = datetime.strptime(f"{dia_inicial.day}-{dia_inicial.month}-{dia_inicial.year} 00:00:00", "%d-%m-%Y %H:%M:%S")
 
     for dia in range(0, num_dias):
