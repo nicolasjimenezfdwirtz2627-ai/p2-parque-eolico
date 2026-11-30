@@ -48,6 +48,17 @@ services:
       cass2:
         condition: service_healthy
 
+  cass4:
+    <<: *cassandra
+    hostname: cass4
+    profiles: ["crecemento"]
+    volumes:
+      - cass4_datos:/var/lib/cassandra
+      - ./cql:/cql:ro
+    depends_on:
+      cass3:
+        condition: service_healthy
+
   app:
     image: python:3.11-slim
     profiles: ["app"]
@@ -65,6 +76,7 @@ volumes:
   cass1_datos:
   cass2_datos:
   cass3_datos:
+  cass4_datos:
 
 networks:
   parque-eolico:
