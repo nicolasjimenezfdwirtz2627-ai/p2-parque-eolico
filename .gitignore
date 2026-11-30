@@ -1,0 +1,10 @@
+.venv/
+venv/
+__pycache__/
+
+consultas_antes.txt
+consultas_despois.txt
+
+.vscode/
+.idea/
+.DS_Store
