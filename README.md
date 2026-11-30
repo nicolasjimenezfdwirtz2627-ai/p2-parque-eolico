@@ -10,6 +10,7 @@ Proxecto de Big Data Aplicado (UD1) para a creación dunha plataforma distribuí
 - `cql/esquema.cql`: creación do keyspace `parque_eolico` e das catro táboas, cun factor de replicación de 3 en `dc1`.
 - `src/`: scripts en Python para a xeración, carga e consulta das lecturas.
 - `requirements.txt`: dependencias de Python necesarias para a aplicación.
+- `presentacion/`: presentación do proxecto e guión para a defensa oral.
 
 ### Arrancar o clúster de Cassandra
 
@@ -827,3 +828,40 @@ Files consultas_antes.txt and consultas_despois.txt are identical
 ```
 
 Os resultados son exactamente iguais antes e despois de ampliar o clúster, confirmando que a redistribución dos datos é transparente para a aplicación.
+
+## 8. Presentación e defensa oral
+
+Preparei a presentación e o guión da defensa oral do proxecto, organizando os contidos segundo os requisitos do enunciado e distribuíndo a exposición entre os catro membros do equipo.
+
+### 8.1. Material da presentación
+
+- [Presentación do proxecto (PowerPoint)](presentacion/presentacion_parque_eolico.pptx)
+- [Guión da defensa oral (Word)](presentacion/guion_parque_eolico.docx)
+
+A presentación está composta por sete diapositivas, cun formato visual que resume as decisións técnicas, a arquitectura, o modelo de datos e os resultados das probas realizadas.
+
+### 8.2. Distribución da exposición
+
+| Membro | Contido | Tempo previsto |
+|---|---|---:|
+| Nicolás | Infraestrutura e crecemento | 1:05 |
+| Mel | Xerador de lecturas e recuperación | 0:55 |
+| Aroa | Modelo de datos e consistencia | 1:25 |
+| Marta | Carga de datos e consultas | 1:05 |
+| Equipo | Portada e peche | 0:15 |
+| **Total** | | **4:45** |
+
+O tempo previsto respecta o límite máximo de cinco minutos establecido no enunciado.
+
+### 8.3. Propostas de mellora
+
+Como posibles ampliacións futuras da plataforma, propóñense:
+
+- Incorporar un identificador de parque para xestionar varios parques eólicos.
+- Conectar a plataforma cun sistema SCADA real.
+- Desenvolver un panel de control para visualizar as lecturas, a produción de enerxía e as alarmas.
+- Incorporar ferramentas de monitorización do clúster.
+- Automatizar as probas de integración.
+- Distribuír os nodos entre máquinas físicas independentes para mellorar a tolerancia a fallos.
+
+A presentación e o guión serven como apoio á exposición e á preparación da defensa individual do proxecto.
