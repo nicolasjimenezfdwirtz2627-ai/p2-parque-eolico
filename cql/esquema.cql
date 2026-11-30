@@ -2,7 +2,7 @@
 CREATE KEYSPACE IF NOT EXISTS parque_eolico
 WITH replication = {
     'class': 'NetworkTopologyStrategy',
-    'datacenter1': 3
+    'dc1': 3
 };
 
 USE parque_eolico;
@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS lecturas_por_aeroxerador_dia (
     dia date,
     data_hora timestamp,
     vento_ms decimal,
-    direccion_graos int,
+    direccion_grao int,
     potencia_kw decimal,
     rotor_rpm decimal,
     temp_xerador_c decimal,
@@ -45,12 +45,13 @@ CREATE TABLE IF NOT EXISTS alarmas_por_dia (
 ) WITH CLUSTERING ORDER BY (data_hora ASC, aeroxerador_id ASC);
 
 -- Consulta 4: A última lectura de cada aeroxerador do parque, para o panel de control.
--- Nota: Ao ter só aeroxerador_id como clave primaria, cada nova lectura sobrescribe a anterior (UPSERT).
+-- Nota: Mantense unha fila por aeroxerador mediante UPSERT.
+-- O script de carga utiliza USING TIMESTAMP para conservar a lectura máis recente.
 CREATE TABLE IF NOT EXISTS ultima_lectura_aeroxerador (
     aeroxerador_id text,
     data_hora timestamp,
     vento_ms decimal,
-    direccion_graos int,
+    direccion_grao int,
     potencia_kw decimal,
     rotor_rpm decimal,
     temp_xerador_c decimal,
