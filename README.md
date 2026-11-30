@@ -585,79 +585,6 @@ A aplicación cumpre os requisitos correspondentes á issue #4 e queda preparada
 
 Como limitación, a recarga dun mesmo período con datos diferentes podería requirir a eliminación das alarmas anteriores dese período. As probas de recarga realizáronse empregando a mesma semente e os mesmos datos.
 
-## 5. Crecemento do clúster (Issue #7)
-
-Para demostrar a capacidade de escalabilidade horizontal da plataforma sen interromper o servizo, engadiuse un cuarto nodo (`cass4`) ao clúster en quente cos 8 días de datos xa cargados (os 7 días iniciais máis o día adicional da proba de recuperación).
-
-### 5.1. Estado inicial antes da ampliación
-
-Cos tres nodos en marcha e todos os datos cargados, gardouse a saída das consultas en `consultas_antes.txt` e rexistrouse o estado inicial do clúster mediante `nodetool status`:
-
-```bash
-docker compose exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > consultas_antes.txt
-docker compose exec cass1 nodetool status
-```
-
-```text
-Datacenter: dc1
-Status=Up/Down
-|/ State=Normal/Leaving/Joining/Moving
---  Address     Load        Tokens  Owns (effective)  Host ID                               Rack 
-UN  172.20.0.3  125.95 KiB  16      100.0%            90f522dc-6880-4514-a5c8-a6155db72905  rack1
-UN  172.20.0.2  97.16 KiB   16      100.0%            166de1c2-f706-4b02-b768-af1623285792  rack1
-UN  172.20.0.4  109.72 KiB  16      100.0%            bf31591f-29aa-41c8-8c95-d1556c213aea  rack1
-```
-
-Con 3 nodos e un factor de replicación de 3, cada nodo posúe o **100,0 %** efectivo dos datos (`Owns`) e ocupa entre **97,16 KiB e 125,95 KiB** (`Load`).
-
-### 5.2. Incorporación do cuarto nodo (`cass4`) e `nodetool cleanup`
-
-Engadiuse o servizo `cass4` en `compose.yml` baixo o perfil `crecemento` (empregando `cass1` como semente e un volume propio `cass4_datos`) e levantouse sen parar o clúster:
-
-```bash
-docker compose --profile crecemento up -d cass4
-```
-
-Unha vez que `cass4` (`172.20.0.6`) completou a súa unión ao anel e pasou a estado `UN`, executouse `nodetool cleanup` nos tres nodos antigos:
-
-```bash
-docker compose exec cass1 nodetool cleanup
-docker compose exec cass2 nodetool cleanup
-docker compose exec cass3 nodetool cleanup
-```
-
-**Que fai `nodetool cleanup`:** cando se engade un nodo novo, Cassandra transfire por *streaming* as particións correspondentes aos seus novos rangos de tokens, pero non borra automaticamente os datos antigos nos nodos orixinais por seguridade. `nodetool cleanup` elimina das SSTables locais de cada nodo antigo os datos que xa non pertencen ao seu rango de tokens tras a entrada de `cass4`.
-
-Estado do clúster tras a incorporación de `cass4` e a limpeza (`nodetool status`):
-
-```text
-Datacenter: dc1
-Status=Up/Down
-|/ State=Normal/Leaving/Joining/Moving
---  Address     Load        Tokens  Owns (effective)  Host ID                               Rack 
-UN  172.20.0.3  679.49 KiB  16      74.7%             90f522dc-6880-4514-a5c8-a6155db72905  rack1
-UN  172.20.0.2  534.88 KiB  16      74.7%             166de1c2-f706-4b02-b768-af1623285792  rack1
-UN  172.20.0.6  538.03 KiB  16      73.2%             db10f144-da91-4319-8f9d-146f04b8c0f0  rack1
-UN  172.20.0.4  663.27 KiB  16      77.4%             bf31591f-29aa-41c8-8c95-d1556c213aea  rack1
-```
-
-A propiedade efectiva (`Owns`) repártese de maneira equilibrada entre os catro servidores (entre o **73,2 % e o 77,4 %**, correspondente ás 3 copias repartidas entre 4 nodos), cun espazo ocupado (`Load`) de entre **534,88 KiB e 679,49 KiB** por nodo (incluíndo metadatos do sistema e *compactions*).
-
-### 5.3. Comparación das consultas antes e despois
-
-Finalmente, executouse de novo `consultas.py` cos mesmos parámetros iniciais e comparáronse ambos os ficheiros:
-
-```bash
-docker compose exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > consultas_despois.txt
-diff -s consultas_antes.txt consultas_despois.txt
-```
-
-```text
-Files consultas_antes.txt and consultas_despois.txt are identical
-```
-
-Os resultados son exactamente iguais antes e despois de ampliar o clúster, confirmando que a redistribución dos datos é transparente para a aplicación.
-
 ## 5. Tolerancia a fallos e niveis de consistencia (Issue #5)
 
 ### 5.1. Niveis de consistencia escollidos
@@ -785,3 +712,118 @@ UN  172.18.0.3  641.25 KiB  16      100.0%            a25a8a8d-672c-4e4c-8817-07
 UN  172.18.0.4  765.87 KiB  16      100.0%            7eb1c69c-6b36-450d-af89-0e13532999df  rack1
 UN  172.18.0.2  97.17 KiB   16      100.0%            2a0379c6-075c-4506-9fd5-53d62c9010e4  rack1
 ```
+
+## 6. Caída dun nodo (Issue #6)
+
+Para comprobar o comportamento do sistema ante a caida dun dos nodos, vaise a simular unha caída parcial e a incorporación de datos novos, para despois comprobar tras a recuperación do sistema a integridade dos novos datos.
+
+### 6.1 Simular a caida dun nodo
+
+Imos a deter o nodo 2. Para iso, usaremos o comando de docker:
+
+```bash
+docker compose stop cass2
+```
+
+Revisando co comando `docker compose --profile app ps`, podese comprobar que o nodo 2 xa non aparece na lista de nodos funcionando.
+
+### 6.2 Carga e comprobación dos datos
+
+Agora imos a realizar unha nova carga de datos, niste caso dun só día.
+
+```bash
+docker compose exec app python carga.py --desde 2026-11-11 --dias 1
+```
+
+Podemos utilizar o comando `docker compose exec app python consultas.py --dia 2026-11-01 --aeroxerador MB-01` para corroborar que se crearon sen problema, pese a que haxa un nodo caido.
+
+Agora, levantase o nodo de novo mediante o comando:
+
+```bash
+docker compose start cass2
+```
+
+E finalmente, comprobar se conten os novos datos mediante o seguinte comando, e revisando que o porcentaxe de `owns` é do 100%:
+
+```bash
+docker compose exec cass2 nodetool status
+```
+
+Ademais, podese ver que a load é exactamente a mesma se cambiamos o nodo no que consultamos o status, confirmando así que os nodos comparten todos os novos datos.
+
+#### Como conseguiu o nodo os novos datos?
+
+O nodo caído é capaz de recuperar os novos datos unha vez volve a estar dispoñible grazas ó enfoque AP de Cassandra, que fai que se poidan seguir realizando escrituras ainda con datos caidos, inclusive se algúns se quedan desfasados. É a forma que ten Cassandra de sincronizar os nodos, o que permite que unha vez o nodo volva, os demais lle indiquen que datos ten que actualizar.
+
+## 7. Crecemento do clúster (Issue #7)
+
+Para demostrar a capacidade de escalabilidade horizontal da plataforma sen interromper o servizo, engadiuse un cuarto nodo (`cass4`) ao clúster en quente cos 8 días de datos xa cargados (os 7 días iniciais máis o día adicional da proba de recuperación).
+
+### 7.1. Estado inicial antes da ampliación
+
+Cos tres nodos en marcha e todos os datos cargados, gardouse a saída das consultas en `consultas_antes.txt` e rexistrouse o estado inicial do clúster mediante `nodetool status`:
+
+```bash
+docker compose exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > consultas_antes.txt
+docker compose exec cass1 nodetool status
+```
+
+```text
+Datacenter: dc1
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address     Load        Tokens  Owns (effective)  Host ID                               Rack 
+UN  172.20.0.3  125.95 KiB  16      100.0%            90f522dc-6880-4514-a5c8-a6155db72905  rack1
+UN  172.20.0.2  97.16 KiB   16      100.0%            166de1c2-f706-4b02-b768-af1623285792  rack1
+UN  172.20.0.4  109.72 KiB  16      100.0%            bf31591f-29aa-41c8-8c95-d1556c213aea  rack1
+```
+
+Con 3 nodos e un factor de replicación de 3, cada nodo posúe o **100,0 %** efectivo dos datos (`Owns`) e ocupa entre **97,16 KiB e 125,95 KiB** (`Load`).
+
+### 7.2. Incorporación do cuarto nodo (`cass4`) e `nodetool cleanup`
+
+Engadiuse o servizo `cass4` en `compose.yml` baixo o perfil `crecemento` (empregando `cass1` como semente e un volume propio `cass4_datos`) e levantouse sen parar o clúster:
+
+```bash
+docker compose --profile crecemento up -d cass4
+```
+
+Unha vez que `cass4` (`172.20.0.6`) completou a súa unión ao anel e pasou a estado `UN`, executouse `nodetool cleanup` nos tres nodos antigos:
+
+```bash
+docker compose exec cass1 nodetool cleanup
+docker compose exec cass2 nodetool cleanup
+docker compose exec cass3 nodetool cleanup
+```
+
+**Que fai `nodetool cleanup`:** cando se engade un nodo novo, Cassandra transfire por *streaming* as particións correspondentes aos seus novos rangos de tokens, pero non borra automaticamente os datos antigos nos nodos orixinais por seguridade. `nodetool cleanup` elimina das SSTables locais de cada nodo antigo os datos que xa non pertencen ao seu rango de tokens tras a entrada de `cass4`.
+
+Estado do clúster tras a incorporación de `cass4` e a limpeza (`nodetool status`):
+
+```text
+Datacenter: dc1
+Status=Up/Down
+|/ State=Normal/Leaving/Joining/Moving
+--  Address     Load        Tokens  Owns (effective)  Host ID                               Rack 
+UN  172.20.0.3  679.49 KiB  16      74.7%             90f522dc-6880-4514-a5c8-a6155db72905  rack1
+UN  172.20.0.2  534.88 KiB  16      74.7%             166de1c2-f706-4b02-b768-af1623285792  rack1
+UN  172.20.0.6  538.03 KiB  16      73.2%             db10f144-da91-4319-8f9d-146f04b8c0f0  rack1
+UN  172.20.0.4  663.27 KiB  16      77.4%             bf31591f-29aa-41c8-8c95-d1556c213aea  rack1
+```
+
+A propiedade efectiva (`Owns`) repártese de maneira equilibrada entre os catro servidores (entre o **73,2 % e o 77,4 %**, correspondente ás 3 copias repartidas entre 4 nodos), cun espazo ocupado (`Load`) de entre **534,88 KiB e 679,49 KiB** por nodo (incluíndo metadatos do sistema e *compactions*).
+
+### 7.3. Comparación das consultas antes e despois
+
+Finalmente, executouse de novo `consultas.py` cos mesmos parámetros iniciais e comparáronse ambos os ficheiros:
+
+```bash
+docker compose exec -T app python consultas.py --dia 2026-11-01 --aeroxerador MB-01 > consultas_despois.txt
+diff -s consultas_antes.txt consultas_despois.txt
+```
+
+```text
+Files consultas_antes.txt and consultas_despois.txt are identical
+```
+
+Os resultados son exactamente iguais antes e despois de ampliar o clúster, confirmando que a redistribución dos datos é transparente para a aplicación.
